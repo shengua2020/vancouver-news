@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vancouver Local News</title>
+  <style>
+    :root { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; }
+    body { margin: 0; background:#0b0f14; color:#e8eef6; }
+    header { position: sticky; top:0; backdrop-filter: blur(10px); background: rgba(11,15,20,.85); border-bottom:1px solid #1f2a37; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 16px; }
+    h1 { margin: 0 0 10px 0; font-size: 20px; font-weight: 700; letter-spacing: .2px; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    input, select { background:#0f1622; color:#e8eef6; border:1px solid #223042; border-radius: 10px; padding: 10px 12px; outline: none; }
+    input { flex: 1; min-width: 220px; }
+    select { min-width: 180px; }
+    button { background:#1e293b; color:#e8eef6; border:1px solid #2b3b52; border-radius: 10px; padding: 10px 12px; cursor:pointer; }
+    button:hover { background:#24334a; }
+    .meta { margin-top: 10px; color:#a7b5c7; font-size: 13px; display:flex; gap:12px; flex-wrap:wrap; }
+    .pill { padding: 2px 8px; border: 1px solid #223042; border-radius: 999px; }
+    main { padding: 8px 16px 40px; }
+    .card { border:1px solid #1f2a37; background:#0f1622; border-radius: 14px; padding: 12px 14px; margin: 10px 0; }
+    .title { font-size: 15px; font-weight: 650; line-height: 1.35; margin: 0 0 6px 0; }
+    .title a { color:#e8eef6; text-decoration: none; }
+    .title a:hover { text-decoration: underline; }
+    .sub { display:flex; gap:10px; flex-wrap:wrap; align-items:center; color:#a7b5c7; font-size: 12px; }
+    .tag { border:1px solid #223042; padding: 1px 7px; border-radius: 999px; }
+    .time { color:#8ea2bb; }
+    .muted { color:#8ea2bb; font-size: 12px; }
+    .footer { margin-top: 14px; color:#8ea2bb; font-size: 12px; }
+    .warn { background:#2a1b0b; border:1px solid #5a3a10; padding:10px 12px; border-radius: 12px; margin: 10px 0; }
+    code { background:#0b1220; padding:2px 6px; border-radius:6px; border:1px solid #223042; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1>Vancouver / BC News Aggregator</h1>
+      <div class="row">
+        <input id="q" placeholder="搜索标题/来源… (e.g. Richmond, flooding, housing)" />
+        <select id="city"></select>
+        <select id="cat"></select>
+        <select id="src"></select>
+        <select id="tab">
+  <option value="">Tab (All)</option>
+  <option value="News">News</option>
+  <option value="Local">Local</option>
+  <option value="Weather">Weather</option>
+  <option value="Emergency">Emergency</option>
+  <option value="Reddit">Reddit</option>
+</select>
+<button id="reset">重置</button>
+      </div>
+      <div class="meta">
+        <span class="pill" id="count">items: 0</span>
+        <span class="pill" id="updated">updated: -</span>
+        <span class="pill" id="filters">filters: -</span>
+      </div>
+      <div class="warn" id="fileWarn" style="display:none">
+        如果你是用 <code>file://</code> 直接双击打开，浏览器可能无法读取 <code>out.json</code>。
+        用下面任一方式启动本地服务器后，再打开：<br/>
+        <div class="footer">
+          方式1：<code>python3 -m http.server 5173</code>（在项目目录运行）<br/>
+          方式2：<code>npx http-server -p 5173</code>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="list"></div>
+  </main>
+
+<script>
+  const el = (id) => document.getElementById(id);
+
+  const state = {
+    all: [],
+    filtered: [],
+    updatedAt: null,
+  };
+
+  const fmtTime = (iso) => {
+    if (!iso) return "";
+    const t = new Date(iso);
+    if (Number.isNaN(t.getTime())) return iso;
+    return t.toLocaleString(undefined, { year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit" });
+  };
+
+  function uniqueSorted(arr) {
+    return Array.from(new Set(arr.filter(Boolean))).sort((a,b) => a.localeCompare(b));
+  }
+
+  function setOptions(select, values, labelAll) {
+    select.innerHTML = "";
+    const opt0 = document.createElement("option");
+    opt0.value = "";
+    opt0.textContent = labelAll;
+    select.appendChild(opt0);
+
+    for (const v of values) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      select.appendChild(opt);
+    }
+  }
+
+  function buildFilters() {
+    setOptions(el("city"), uniqueSorted(state.all.map(x => x.city)), "City (All)");
+    setOptions(el("cat"),  uniqueSorted(state.all.map(x => x.category)), "Category (All)");
+    setOptions(el("src"),  uniqueSorted(state.all.map(x => x.source)), "Source (All)");
+  }
+
+  function apply() {
+    const q = el("q").value.trim().toLowerCase();
+    const city = el("city").value;
+    const cat = el("cat").value;
+    const src = el("src").value;
+    const tab = el("tab").value;
+
+    state.filtered = state.all.filter(it => {
+      if (city && it.city !== city) return false;
+      if (cat && it.category !== cat) return false;
+      if (src && it.source !== src) return false;
+      if (q) {
+        const hay = `${it.title||""} ${it.source||""} ${it.city||""} ${it.category||""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      if (tab && it.category !== tab) return false;}
+      return true;
+    });
+// === Deduplicate by TITLE (handles syndicated copies across different sites) ===
+const seenTitle = new Set();
+state.filtered = state.filtered.filter(it => {
+  const day = it.pubDate ? new Date(it.pubDate).toISOString().slice(0, 10) : "";
+  const titleKey = (it.title || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " "); // normalize spaces
+
+  // key = same title + same day (prevents rare false merges across days)
+  const key = `${titleKey}|${day}|${it.category || ""}`;
+
+  if (!titleKey) return true;
+  if (seenTitle.has(key)) return false;
+  seenTitle.add(key);
+  return true;
+});
+
+    el("count").textContent = `items: ${state.filtered.length} / ${state.all.length}`;
+    el("filters").textContent = `filters: ${city||"All"} | ${cat||"All"} | ${src||"All"} | q="${q||""}"`;
+
+    render();
+  }
+
+  function render() {
+    const list = el("list");
+    list.innerHTML = "";
+
+    if (!state.filtered.length) {
+      const div = document.createElement("div");
+      div.className = "muted";
+      div.textContent = "没有匹配结果。换个关键词或清空筛选试试。";
+      list.appendChild(div);
+      return;
+    }
+
+    for (const it of state.filtered) {
+      const card = document.createElement("div");
+      card.className = "card";
+
+      const title = document.createElement("div");
+      title.className = "title";
+
+      const a = document.createElement("a");
+      a.href = it.link || "#";
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = it.title || "(no title)";
+      title.appendChild(a);
+
+      const sub = document.createElement("div");
+      sub.className = "sub";
+
+      const s1 = document.createElement("span");
+      s1.className = "tag";
+      s1.textContent = it.city || "Unknown";
+
+      const s2 = document.createElement("span");
+      s2.className = "tag";
+      s2.textContent = it.category || "Uncategorized";
+
+      const s3 = document.createElement("span");
+      s3.className = "tag";
+      s3.textContent = it.source || "(no source)";
+
+      const t = document.createElement("span");
+      t.className = "time";
+      t.textContent = fmtTime(it.pubDate);
+
+      sub.appendChild(s1);
+      sub.appendChild(s2);
+      sub.appendChild(s3);
+      sub.appendChild(t);
+
+      card.appendChild(title);
+      card.appendChild(sub);
+      list.appendChild(card);
+    }
+  }
+
+  async function load() {
+    try {
+      const res = await fetch("./out.json", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+
+      state.updatedAt = data.updatedAt || null;
+      state.all = Array.isArray(data.items) ? data.items : [];
+
+      el("updated").textContent = `updated: ${fmtTime(state.updatedAt)}`;
+
+      buildFilters();
+      apply();
+    } catch (e) {
+      // 常见：file:// 直接打开导致 fetch 失败
+      el("fileWarn").style.display = "block";
+      el("count").textContent = "items: 0";
+      el("updated").textContent = "updated: -";
+      el("filters").textContent = `error: ${String(e.message || e)}`;
+      console.error(e);
+    }
+  }
+
+  el("q").addEventListener("input", () => apply());
+el("city").addEventListener("change", () => apply());
+el("cat").addEventListener("change", () => apply());
+el("src").addEventListener("change", () => apply());
+el("tab").addEventListener("change", () => apply());
+
+el("reset").addEventListener("click", () => {
+  el("q").value = "";
+  el("city").value = "";
+  el("cat").value = "";
+  el("src").value = "";
+  el("tab").value = "";
+  apply();
+});
+
+load();
+</script>
+</body>
+</html>
